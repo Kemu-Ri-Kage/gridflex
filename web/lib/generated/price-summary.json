@@ -1,26 +1,26 @@
 {
   "latestDay": {
     "cheapest": {
-      "hourStartCentral": "09:00",
-      "hourStartUtc": 1791813600,
-      "value": 1684
+      "hourStartCentral": "10:00",
+      "hourStartUtc": 1795017600,
+      "value": 1065
     },
-    "dayKey": 20261012,
+    "dayKey": 20261118,
     "dearest": {
-      "hourStartCentral": "18:00",
-      "hourStartUtc": 1791846000,
-      "value": 7022
+      "hourStartCentral": "17:00",
+      "hourStartUtc": 1795042800,
+      "value": 5163
     },
-    "marketDay": "2026-10-12",
-    "value": 3010
+    "marketDay": "2026-11-18",
+    "value": 2557
   },
   "range": {
-    "days": 396,
+    "days": 432,
     "firstDayKey": 20250910,
-    "high": 4367,
-    "lastDayKey": 20261012,
-    "low": 1910,
-    "median": 2896,
+    "high": 4378,
+    "lastDayKey": 20261118,
+    "low": 1921,
+    "median": 2912,
     "peak": {
       "dayKey": 20260126,
       "timesMedian": 24,

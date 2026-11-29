@@ -1,0 +1,25 @@
+{
+  "metricId": "ERCOT_HBNORTH_DA_AVG",
+  "dayKey": 20261129,
+  "marketDay": "2026-11-29",
+  "marketDayStartUtc": 1795932000,
+  "marketDayEndUtc": 1796018400,
+  "value": 1672,
+  "sourceHash": "29aa36c8442b9a2b6ced4e19a975c62555baa4761605b348181bd8dde55542df",
+  "sourceFiles": [
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-19__2026-11-20.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-20__2026-11-21.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-21__2026-11-22.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-22__2026-11-23.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-23__2026-11-24.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-24__2026-11-25.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-25__2026-11-26.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-26__2026-11-27.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-27__2026-11-28.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-28__2026-11-29.json",
+    "ercot_spp_day_ahead_hourly__HB_NORTH__2026-11-29__2026-11-30.json"
+  ],
+  "hashAlgorithm": "sha256",
+  "computedAt": "2026-11-29T21:07:00.446717+00:00",
+  "hoursUsed": 24
+}

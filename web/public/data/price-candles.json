@@ -3399,6 +3399,94 @@
       "high": 5163,
       "low": 1065,
       "open": 1833
+    },
+    {
+      "average": 2512,
+      "close": 2024,
+      "dayKey": 20261119,
+      "high": 4290,
+      "low": 959,
+      "open": 2910
+    },
+    {
+      "average": 1432,
+      "close": 1771,
+      "dayKey": 20261120,
+      "high": 2849,
+      "low": -79,
+      "open": 1640
+    },
+    {
+      "average": 1692,
+      "close": 2135,
+      "dayKey": 20261121,
+      "high": 2977,
+      "low": 423,
+      "open": 1542
+    },
+    {
+      "average": 1934,
+      "close": 2613,
+      "dayKey": 20261122,
+      "high": 3434,
+      "low": 651,
+      "open": 2305
+    },
+    {
+      "average": 2805,
+      "close": 3733,
+      "dayKey": 20261123,
+      "high": 4250,
+      "low": 1289,
+      "open": 2348
+    },
+    {
+      "average": 4287,
+      "close": 5989,
+      "dayKey": 20261124,
+      "high": 7665,
+      "low": 2751,
+      "open": 3025
+    },
+    {
+      "average": 4554,
+      "close": 5043,
+      "dayKey": 20261125,
+      "high": 7021,
+      "low": 1469,
+      "open": 5954
+    },
+    {
+      "average": 3218,
+      "close": 3628,
+      "dayKey": 20261126,
+      "high": 5236,
+      "low": 1223,
+      "open": 3800
+    },
+    {
+      "average": 2055,
+      "close": 1816,
+      "dayKey": 20261127,
+      "high": 3144,
+      "low": 593,
+      "open": 3144
+    },
+    {
+      "average": 1306,
+      "close": 1594,
+      "dayKey": 20261128,
+      "high": 2600,
+      "low": -186,
+      "open": 1848
+    },
+    {
+      "average": 1672,
+      "close": 3216,
+      "dayKey": 20261129,
+      "high": 4285,
+      "low": -202,
+      "open": 1492
     }
   ],
   "metricId": "ERCOT_HBNORTH_DA_AVG",

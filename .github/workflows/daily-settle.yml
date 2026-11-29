@@ -36,10 +36,11 @@
 # Stage B (chain), only after a separate approval and the oracle-v2 pins:
 #   REPORTER_KEYSTORE_JSON, REPORTER_KEYSTORE_PASSWORD   GridOracleV2's reporter,
 #                                                        never the first oracle's
-#   SETTLER_KEYSTORE_JSON, SETTLER_KEYSTORE_PASSWORD     finalize, resolve, create
+#   SETTLER_KEYSTORE_JSON, SETTLER_KEYSTORE_PASSWORD     finalize
 # Repository variables:
 #   SETTLE_LIVE=yes            fetch, commit, push and redeploy
-#   SETTLE_CHAIN=yes           also publish, finalize, resolve and create markets
+#   SETTLE_CHAIN=yes           also publish and finalize the daily reading
+#                              (the job never creates or resolves a market)
 #   SETTLE_OPERATORS=a,b       GitHub logins that may dispatch a live run
 # To stop a run: git push origin HEAD:refs/heads/settle-hold (read at each
 # decision point), or gh run cancel <id>. To stop the schedule:

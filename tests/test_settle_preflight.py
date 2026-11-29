@@ -206,18 +206,11 @@ class TestScope(SettleHarness):
     A = "0x" + "a1" * 20
     B = "0x" + "b2" * 20
 
-    def test_resolve_gets_exactly_the_planned_markets(self):
-        self.plans({"resolve": [self.A, self.B]}, {})
+    def test_a_resolve_plan_never_reaches_resolve_markets(self):
+        # The job no longer resolves, whatever the plan lists (29 Nov 2026).
+        self.plans({"resolve": [self.A, "0xA; rm -rf ~"]}, {})
         code, out, log = self.settle("--live", "--chain", "--no-deploy")
         self.assertEqual(code, 0, out)
-        (call,) = self.calls(log, "resolve_markets.py")
-        self.assertEqual(re.findall(r"--market (\S+)", call), [self.A, self.B])
-        self.assertIn("--live --yes", call)
-
-    def test_a_non_address_in_the_resolve_plan_fails(self):
-        self.plans({"resolve": [self.A, "0xA; rm -rf ~"]})
-        code, out, log = self.settle("--live", "--chain", "--no-deploy")
-        self.assertEqual(code, 1)
         self.assertEqual(self.calls(log, "resolve_markets.py"), [])
 
     def test_finalize_gets_the_last_planned_day(self):
@@ -242,19 +235,6 @@ class TestScope(SettleHarness):
         self.assertEqual(code, 1)
         self.assertIn("failed verification", out)
         self.assertEqual(self.calls(log, "publish.py"), [])
-
-    def test_a_ladder_row_already_committed_is_never_created(self):
-        self.plans({"ladderRunningOut": True}, {})
-        (self.repo / "shared").mkdir()
-        (self.repo / "shared" / "demo-markets.md").write_text("| 59 | `ERCOT_HBNORTH_DA_AVG` |\n")
-        (self.repo / "shared" / "addresses.json").write_text("{}\n")
-        (self.repo / "data" / "market-ledger.json").write_text("{}\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "files")
-        code, out, log = self.settle("--live", "--chain", "--no-deploy", STUB_LADDER_ROWS="59\n")
-        self.assertEqual(code, 1)
-        self.assertIn("already in the committed table", out)
-        self.assertEqual(self.calls(log, "create_markets.py"), [])
 
 
 class TestDataBeforePush(SettleHarness):

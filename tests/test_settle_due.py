@@ -120,10 +120,11 @@ class TestAlerts(unittest.TestCase):
         self.assertEqual(result["outOfRange"], [{"metricId": HB, "dayKey": 20261015, "value": 150_000}])
         self.assertEqual(run([market()], readings={(HB, 20261015): reading(value=-5_000)})["outOfRange"], [])
 
-    def test_the_ladder_must_reach_beyond_tomorrow(self):
-        self.assertTrue(run(last=20261016)["ladderRunningOut"])
-        self.assertFalse(run(last=20261017)["ladderRunningOut"])
-        self.assertTrue(run(last=None)["ladderRunningOut"])
+    def test_no_markets_is_no_alert(self):
+        # YES/NO markets stopped on 29 Nov 2026: an empty ladder is normal.
+        result = run(last=None)
+        self.assertNotIn("ladderRunningOut", result)
+        self.assertEqual(result["alerts"], [])
 
     def test_low_gas(self):
         result = run(balances={"reporter": 10**15, "settler": 10**17})
@@ -131,6 +132,57 @@ class TestAlerts(unittest.TestCase):
 
     def test_a_quiet_day_has_no_alerts(self):
         self.assertEqual(run([market(close=NOW + HOUR)])["alerts"], [])
+
+
+# 30 Nov 2026 07:00 UTC: 29 Nov (Central) ended at 06:00 UTC.
+NOV30 = int(datetime(2026, 11, 30, 7, 0, tzinfo=timezone.utc).timestamp())
+
+
+def daily(now=NOV30, on_chain=(20261126,), days=range(20261127, 20261130)):
+    files = {(HB, d): file() for d in days}
+    files.update({(HB, d): file() for d in on_chain})
+    readings = {(HB, d): reading(published_at=now - 3 * 86400, final=True) for d in on_chain}
+    return sd.plan([], readings, files, now, WINDOW, None)
+
+
+def published(result):
+    return [p["dayKey"] for p in result["publish"]]
+
+
+class TestDailyPublishWithoutMarkets(unittest.TestCase):
+    """The daily reading is published for its own sake: no market needed."""
+
+    def test_ended_days_after_the_latest_on_chain_are_published_oldest_first(self):
+        result = daily()
+        self.assertEqual(published(result), [20261127, 20261128, 20261129])
+        self.assertEqual((result["publishStart"], result["publishEnd"]), (20261127, 20261129))
+
+    def test_a_day_still_running_is_not_published(self):
+        # 30 Nov 05:30 UTC is still 29 Nov in Texas.
+        before_end = int(datetime(2026, 11, 30, 5, 30, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(published(daily(now=before_end)), [20261127, 20261128])
+
+    def test_older_gaps_are_reported_never_backfilled(self):
+        result = daily(days=[20261120, 20261121, 20261127])
+        self.assertEqual(published(result), [20261127])
+        self.assertEqual([d["dayKey"] for d in result["unpublishedBefore"]], [20261120, 20261121])
+        self.assertEqual(result["alerts"], [])
+
+    def test_at_most_seven_days_a_run(self):
+        result = daily(on_chain=(20261110,), days=range(20261111, 20261130))
+        self.assertEqual(published(result), list(range(20261111, 20261118)))
+
+    def test_nothing_on_chain_in_the_window_publishes_nothing(self):
+        result = daily(on_chain=(), days=[20261127, 20261128])
+        self.assertEqual(result["publish"], [])
+        self.assertIsNone(result["publishStart"])
+        self.assertEqual([d["dayKey"] for d in result["unpublishedBefore"]], [20261127, 20261128])
+
+    def test_a_daylight_saving_day_is_never_published(self):
+        # 1 Nov 2026 is 25 hours long in Texas.
+        now = int(datetime(2026, 11, 3, 7, 0, tzinfo=timezone.utc).timestamp())
+        result = daily(now=now, on_chain=(20261031,), days=[20261101, 20261102])
+        self.assertEqual(published(result), [20261102])
 
 
 class TestOutput(unittest.TestCase):

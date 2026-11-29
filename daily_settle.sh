@@ -6,8 +6,8 @@
 #                                     committed, pushed or deployed
 #   ./daily_settle.sh --live          fetch, commit and push the data, redeploy;
 #                                     the chain steps still only print
-#   ./daily_settle.sh --live --chain  everything: also publish, finalize,
-#                                     resolve and create markets on chain
+#   ./daily_settle.sh --live --chain  everything: also publish and finalize
+#                                     the daily reading on chain
 #   --no-deploy                       skip the site deploy (on GitHub a
 #                                     separate job, without the keys, deploys)
 #   --dry-run                         a dry run, whatever else is given
@@ -31,26 +31,28 @@
 # Steps:
 #   0  lock, and stop if a hold is set
 #   1  bind        HEAD must be the commit the preflight checked; never pulls
-#   2  plan        scripts/settle_due.py (verified markets only)
+#   2  plan        scripts/settle_due.py
 #   3  fetch       ./refresh_data.sh --requests-lifted --no-build --no-push,
 #                  which validates before it commits; a failed fetch puts the
 #                  tree back to the last commit and the run goes on with it
-#   4  publish     publish.py --live --yes --day <each planned day>
+#   4  publish     publish.py --live --yes --day <each planned day>: every
+#                  daily-price day that has ended, has its committed file and
+#                  comes after the latest day already on chain (no backfill)
 #   5  wait        out the one-hour dispute window (at most 75 minutes)
 #   6  finalize    finalize.py --live --yes --start --end (planned days only),
 #                  held if a value is outside -$50..$1,000/MWh
-#   7  resolve     resolve_markets.py --live --yes --market <each planned market>
-#   8  ladder      when no market day is after tomorrow: add the next week's
-#                  rows (scripts/extend_ladder.py) and create exactly those
-#                  rows, once: a failed create is never retried
-#   9  redeploy    rebuild the site's data from what is committed, commit,
+#   7  redeploy    rebuild the site's data from what is committed, commit,
 #                  push; a local run with deploy also builds and deploys it
-#  10  verify      scripts/settle_due.py --check; with --chain any alert
+#   8  verify      scripts/settle_due.py --check; with --chain any alert
 #                  fails the run; without it, chain work that is due goes to
 #                  Telegram for a person to do by hand
 #
+# YES/NO markets are settled history (29 Nov 2026): the job never creates or
+# resolves a market. Markets still open are a person's, with
+# resolve_markets.py and create_markets.py by hand.
+#
 # Stop words never retry, they alert and stop for a person: see $stop_words.
-# Any other failed publish, finalize or resolve is retried once after 120 s
+# Any other failed publish or finalize is retried once after 120 s
 # (each of those reads the chain before it sends, so a retry never repeats a
 # transaction).
 #
@@ -65,8 +67,8 @@
 # HC_PING_URL (healthchecks.io: /start, success, /fail).
 #
 # To stop a run: create the branch settle-hold (it is read at the start,
-# before publishing, after the dispute-window wait, before resolving and
-# before creating markets; if it can't be read, that counts as a hold):
+# before publishing and after the dispute-window wait; if it can't be read,
+# that counts as a hold):
 #   git push origin HEAD:refs/heads/settle-hold    (remove: git push origin :settle-hold)
 # or cancel the run: gh run cancel <run id>. To stop the schedule:
 #   gh workflow disable daily-settle
@@ -76,7 +78,7 @@ main() {
 # field() fills these through printf -v. Declare them here so their scope is
 # explicit to Bash and to shellcheck; field() must still set each before use.
 local verified='' fetch_needed='' publish_days='' publish_end=''
-local finalize_days='' ladder_short='' alerts=''
+local finalize_days='' alerts='' resolvable=''
 live=0
 chain=0
 forced_dry=0
@@ -127,8 +129,7 @@ retry_seconds="${SETTLE_RETRY_SECONDS:-120}"
 max_wait_seconds="${SETTLE_MAX_WAIT_SECONDS:-4500}"   # 75 minutes
 stop_words='may still be in flight|VALUE MISMATCH|differs from immutable|Resolved event says|CORRECTION|still pending|reverted|PROVENANCE|not in the ledger|ORACLE IDENTITY|not the pinned oracle'
 # The data paths this run may change; everything else must stay as checked.
-data_paths=(data/metrics data/publish-ledger.json data/market-ledger.json web/public/data web/lib/generated
-  shared/addresses.json shared/demo-markets.md)
+data_paths=(data/metrics data/publish-ledger.json web/public/data web/lib/generated)
 # The address-bearing files only verify_data.py may approve.
 verified_paths=(shared/addresses.json shared/demo-markets.md web/public/data/addresses.json)
 
@@ -379,7 +380,7 @@ with_secret() {
 
 chain_step() {
   # chain_step <label> <secret-name> <PASSWORD_ENV> <command...>
-  # Runs publish, finalize or resolve; a stop word alerts and stops, any other
+  # Runs publish or finalize; a stop word alerts and stops, any other
   # failure is retried once (each script reads the chain before it sends).
   local label="$1" secret="$2" env_name="$3"
   shift 3
@@ -417,14 +418,8 @@ mark_changed() {
 }
 
 commit_paths() {
-  # commit_paths [--reverify] <message> <path...>: commits those paths alone,
-  # by pathspec, and pushes. Only live chain steps change them. --reverify
-  # runs verify_data.py again first (the ladder changes the address files).
-  local reverify=0
-  if [[ "$1" == "--reverify" ]]; then
-    reverify=1
-    shift
-  fi
+  # commit_paths <message> <path...>: commits those paths alone, by
+  # pathspec, and pushes. Only live chain steps change them.
   local message="$1"
   shift
   if [[ "$chain_live" != 1 ]]; then
@@ -443,11 +438,6 @@ commit_paths() {
   [[ "$(git rev-list --parents -n 1 "$new")" == "$new $bound_head" ]] ||
     fail "commit $new is not one commit on top of $bound_head"
   bound_head="$new"
-  if [[ "$reverify" == 1 ]]; then
-    "$python_bin" scripts/verify_data.py --base "$code_sha" ||
-      fail "verify_data.py refused the markets this run created; they are committed locally, not pushed"
-    verified_head="$bound_head"
-  fi
   push_bound
 }
 
@@ -613,83 +603,9 @@ else
   echo "Nothing to finalize."
 fi
 
-# ------------------------------------------------------------------ 7. resolve
+# ------------------------------------------------------------------ 7. redeploy
 
-step "7 resolve"
-field resolve resolvable
-if [[ -n "$resolvable" ]]; then
-  [[ "$chain_live" == 1 ]] && check_hold "resolving"
-  live_args=(--live --yes)
-  [[ "$chain_live" == 1 ]] || live_args=()
-  market_args=()
-  for address in $resolvable; do
-    [[ "$address" =~ ^0x[0-9a-fA-F]{40}$ ]] || fail "the plan's resolve list holds '$address', not an address"
-    market_args+=(--market "$address")
-  done
-  FINALIZER_KEYSTORE_PATH="${SETTLER_KEYSTORE_PATH:-}" \
-    chain_step resolve settler-password FINALIZER_KEYSTORE_PASSWORD_FILE \
-    "$python_bin" resolve_markets.py ${market_args[@]+"${market_args[@]}"} ${live_args[@]+"${live_args[@]}"}
-  if [[ "$chain_live" == 1 ]]; then mark_changed; fi
-  replan
-else
-  echo "Nothing to resolve."
-fi
-
-# ------------------------------------------------------------------ 8. ladder
-
-step "8 ladder"
-field ladderRunningOut ladder_short
-if [[ "$ladder_short" == "true" && "${SETTLE_CREATE_MARKETS:-1}" == "1" ]]; then
-  ladder_args=()
-  [[ "$chain_live" == 1 ]] || ladder_args=(--dry-run)
-  [[ "$chain_live" == 1 ]] && check_hold "creating markets"
-  [[ "$chain_live" == 1 ]] && assert_bound "the ladder"
-  rows="$("$python_bin" scripts/extend_ladder.py ${ladder_args[@]+"${ladder_args[@]}"})" ||
-    fail "scripts/extend_ladder.py failed"
-  row_list="$(echo "$rows" | tr '\n' ' ')"
-  if [[ -n "$rows" && "$chain_live" != 1 ]]; then
-    echo "(dry run) would add and create market rows: $row_list"
-  elif [[ -n "$rows" ]]; then
-    # Only the rows extend_ladder added in this run: new numbers, not in the
-    # committed table, now in the working copy.
-    committed_rows="$(git show "$bound_head:shared/demo-markets.md" | grep -Eo '^\| *[0-9]+ *\|' | tr -dc '0-9\n' || true)"
-    market_args=()
-    count=0
-    for row in $rows; do
-      [[ "$row" =~ ^[0-9]+$ ]] || fail "extend_ladder printed '$row', not a row number"
-      grep -qx "$row" <<< "$committed_rows" && fail "row $row was already in the committed table; refusing to create it"
-      grep -Eq "^\| *$row *\|" shared/demo-markets.md || fail "row $row is not in shared/demo-markets.md"
-      market_args+=(--market "$row")
-      count=$((count + 1))
-    done
-    ((count <= 21)) || fail "extend_ladder added $count rows; at most 21 (a week) are created unattended"
-    # Once, never retried: a create that timed out may still land, and a
-    # second attempt would make the same market twice.
-    create_out="$log_dir/create-$run_id.out"
-    code=0
-    { FINALIZER_KEYSTORE_PATH="${SETTLER_KEYSTORE_PATH:-}" \
-      with_secret settler-password FINALIZER_KEYSTORE_PASSWORD_FILE \
-      "$python_bin" create_markets.py ${market_args[@]+"${market_args[@]}"} --live --yes 2>&1 | redact | tee "$create_out"; } || code=$?
-    # Each market is saved to the ledger as it is created: keep what was made.
-    commit_paths --reverify "Markets: next week's ladder (rows $row_list)" \
-      shared/demo-markets.md shared/addresses.json data/market-ledger.json
-    if grep -Eq "$stop_words" "$create_out"; then
-      fail "creating markets hit a stop word ($(grep -Eo "$stop_words" "$create_out" | head -1)); a person must look at logs/create-$run_id.out"
-    fi
-    if [[ "$code" != 0 ]]; then
-      fail "creating markets failed (exit $code) and is not retried; a person must look at logs/create-$run_id.out, then run python create_markets.py --check"
-    fi
-    notify "Created next week's markets (rows $row_list)."
-  else
-    echo "No new market days to add."
-  fi
-else
-  echo "Ladder reaches beyond tomorrow."
-fi
-
-# ------------------------------------------------------------------ 9. redeploy
-
-step "9 redeploy"
+step "7 redeploy"
 if [[ "$changed" == 1 && "$live" == 1 ]]; then
   # The site's data, rebuilt from what is committed, committed and pushed:
   # the deploy job then builds exactly the pushed commit.
@@ -706,14 +622,19 @@ else
   echo "Nothing to redeploy."
 fi
 
-# ------------------------------------------------------------------ 10. verify
+# ------------------------------------------------------------------ 8. verify
 
-step "10 verify"
+step "8 verify"
 check=0
 rm -f "$plan_json"
 "$python_bin" scripts/settle_due.py --check --json "$plan_json" || check=$?
 if [[ "$check" != 0 && "$check" != 3 ]]; then
   fail "could not read the chain to verify the run"
+fi
+field resolve resolvable
+if [[ -n "$resolvable" && "$live" == 1 ]]; then
+  # The job never resolves: a market left from the YES/NO era is a person's.
+  notify "$(echo "$resolvable" | wc -w | tr -d ' ') YES/NO market(s) can be resolved; the job never resolves, so a person runs resolve_markets.py by hand."
 fi
 if [[ "$chain_live" == 1 ]]; then
   if [[ "$check" == 3 ]]; then
@@ -726,11 +647,9 @@ else
   field publishStart publish_start
   field publishEnd publish_end
   field finalizeStart finalize_start
-  field resolve resolvable
   field alerts alerts
   [[ -n "$publish_start" ]] && due+=("publish $publish_start-$publish_end")
   [[ -n "$finalize_start" ]] && due+=("finalize from $finalize_start")
-  [[ -n "$resolvable" ]] && due+=("resolve $(echo "$resolvable" | wc -w | tr -d ' ') market(s)")
   [[ "$check" == 3 ]] && echo "Alerts (the chain steps are off): $alerts"
   if ((${#due[@]})); then
     message="due on chain, with the chain steps off: $(

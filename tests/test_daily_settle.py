@@ -20,10 +20,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "daily_settle.sh"
-sys.path.insert(0, str(ROOT / "scripts"))
-
-import extend_ladder  # noqa: E402
-
 BRANCH = "feat/live"
 
 FAKE_PYTHON = """\
@@ -91,7 +87,7 @@ printf 'stub-password-for-%s' "$1"
 
 EMPTY_PLAN = {"fetchNeeded": False, "publish": [], "publishStart": None, "publishEnd": None,
               "secondsToFinalizable": None, "finalize": [], "finalizeStart": None, "outOfRange": [],
-              "resolve": [], "ladderRunningOut": False, "alerts": [], "oracleVerified": True,
+              "resolve": [], "alerts": [], "oracleVerified": True,
               "oracleIdentity": None, "unverifiedMarkets": []}
 
 # The reviewed scripts a run executes besides itself, committed on main in
@@ -266,9 +262,10 @@ class DailySettleScriptTest(SettleHarness):
         head = self.git("rev-parse", "HEAD")
         code, out, log = self.settle("--dry-run")
         self.assertEqual(code, 0, out)
-        for script in ("publish.py", "finalize.py", "resolve_markets.py"):
+        for script in ("publish.py", "finalize.py"):
             self.assertTrue(self.calls(log, script), script)
             self.assertNotIn("--live", " ".join(self.calls(log, script)))
+        self.assertEqual(self.calls(log, "resolve_markets.py"), [])
         self.assertNotIn("secret", log)
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
 
@@ -329,50 +326,17 @@ class DailySettleScriptTest(SettleHarness):
         self.assertEqual(code, 1)
         self.assertIn("alerts after the run", out)
 
-    def test_an_empty_ladder_is_extended_and_created(self):
-        self.plans({"ladderRunningOut": True}, {})
-        (self.repo / "shared").mkdir()
-        for name in ("demo-markets.md", "addresses.json"):
-            (self.repo / "shared" / name).write_text("x\n")
-        (self.repo / "data" / "market-ledger.json").write_text("{}\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "files")
-        self.git("push", "--quiet", "origin", BRANCH)
-        code, out, log = self.settle("--live", "--chain", "--no-deploy", STUB_LADDER_ROWS="60\n61\n62\n",
-                                     before_run=lambda: self.ladder_rows(60, 61, 62))
+    def test_never_creates_or_resolves_markets(self):
+        # YES/NO markets are settled history: even a plan that lists a
+        # resolvable market and an old empty ladder sends neither.
+        self.plans({**day_plan(20261128), "resolve": ["0x" + "ab" * 20], "ladderRunningOut": True},
+                   {"resolve": ["0x" + "ab" * 20]})
+        code, out, log = self.settle("--live", "--chain", "--no-deploy", STUB_LADDER_ROWS="60\n")
         self.assertEqual(code, 0, out)
-        create = " ".join(self.calls(log, "create_markets.py"))
-        self.assertIn("--market 60 --market 61 --market 62 --live --yes", create)
-        self.assertIn("next week's ladder", self.git("log", "-1", "--format=%s"))
-
-    def ladder_rows(self, *rows):
-        """What extend_ladder.py writes: the new rows, in the working copy."""
-        path = self.repo / "shared" / "demo-markets.md"
-        path.write_text(path.read_text() + "".join(f"| {r} | `ERCOT_HBNORTH_DA_AVG` |\n" for r in rows))
-
-    def ladder_files(self):
-        (self.repo / "shared").mkdir()
-        for name in ("demo-markets.md", "addresses.json"):
-            (self.repo / "shared" / name).write_text("x\n")
-        (self.repo / "data" / "market-ledger.json").write_text("{}\n")
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "files")
-        self.git("push", "--quiet", "origin", BRANCH)
-
-    def test_a_failed_create_is_never_retried_and_keeps_what_was_made(self):
-        self.plans({"ladderRunningOut": True}, {})
-        self.ladder_files()
-        code, out, log = self.settle("--live", "--chain", "--no-deploy",
-                                     STUB_LADDER_ROWS="60\n61\n", STUB_CREATE_EXIT="1",
-                                     before_run=lambda: self.ladder_rows(60, 61))
-        self.assertEqual(code, 1)
-        self.assertEqual(len(self.calls(log, "create_markets.py")), 1)
-        self.assertIn("not retried", out)
-        # The market it did make is committed and pushed, so the next run sees it.
-        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD"),
-                         "data/market-ledger.json\nshared/demo-markets.md")
-        self.assertEqual(self.git("rev-parse", "HEAD"),
-                         run(["git", "rev-parse", BRANCH], cwd=self.remote).stdout.strip())
+        self.assertTrue(self.calls(log, "publish.py"))
+        for script in ("resolve_markets.py", "create_markets.py", "scripts/extend_ladder.py"):
+            self.assertEqual(self.calls(log, script), [], script)
+        self.assertIn("a person runs resolve_markets.py by hand", out)
 
     # ------------------------------------------------------------ nothing live by default
 
@@ -450,52 +414,6 @@ class DailySettleScriptTest(SettleHarness):
         lines = output.read_text().splitlines()
         self.assertIn("changed=1", lines)
         self.assertIn(f"sha={self.git('rev-parse', 'HEAD')}", lines)
-
-
-class TestExtendLadder(unittest.TestCase):
-    ROWS = [
-        "| 58 | `ERCOT_HBNORTH_DA_AVG` | > $40 | `20261020` | 2026-10-20 | live | x |",
-        "| 59 | `ERCOT_HBNORTH_DA_AVG` | > $50 | `20261021` | 2026-10-21 | live | x |",
-    ]
-    # 19 Oct 2026 00:20 UTC.
-    NOW = 1_792_369_200
-
-    def test_adds_three_strikes_for_each_missing_day_numbered_from_the_bottom(self):
-        rows = extend_ladder.new_rows(self.ROWS, self.NOW, (30, 40, 50))
-        days = [r.split("|")[4].strip().strip("`") for r in rows]
-        self.assertNotIn("20261020", days)   # already listed
-        self.assertNotIn("20261021", days)
-        self.assertEqual(rows[0].split("|")[1].strip(), "60")
-        self.assertEqual({r.split("|")[3].strip() for r in rows}, {"> $30", "> $40", "> $50"})
-        self.assertEqual(len(rows) % 3, 0)
-
-    OTHER = ["| 1 | `X` | > $1 | `20250101` | 2025-01-01 | live | x |"]
-
-    def test_never_adds_a_day_whose_close_is_too_near(self):
-        # 19 Oct 17:00 UTC: 20 Oct's close (19 Oct 17:30 UTC) is 30 minutes away.
-        rows = extend_ladder.new_rows(self.OTHER, 1_792_429_200, (30,))
-        self.assertNotIn("20261020", " ".join(rows))
-        self.assertIn("20261021", " ".join(rows))
-
-    def test_skips_daylight_saving_days(self):
-        # 31 Oct 00:20 UTC: the next week includes 1 Nov, which can't settle.
-        rows = extend_ladder.new_rows(self.OTHER, 1_793_406_000, (30,))
-        self.assertNotIn("20261101", " ".join(rows))
-        self.assertIn("20261102", " ".join(rows))
-
-    def test_strikes_follow_recent_prices(self):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
-        today = date(2026, 11, 6)
-        for i in range(1, 8):
-            day = today - timedelta(days=i)
-            (tmp / f"ERCOT_HBNORTH_DA_AVG__{day.isoformat()}.json").write_text(json.dumps({"value": 2600}))
-        with unittest.mock.patch.object(extend_ladder, "METRICS_DIR", tmp), \
-                unittest.mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SETTLE_LADDER_STRIKES", None)
-            self.assertEqual(extend_ladder.recent_strikes(today), (15, 25, 35))
-        with unittest.mock.patch.dict(os.environ, {"SETTLE_LADDER_STRIKES": "30,40,50"}):
-            self.assertEqual(extend_ladder.recent_strikes(today), (30, 40, 50))
 
 
 if __name__ == "__main__":

@@ -531,9 +531,8 @@ and Stage B (chain) apart.
   and resolve `--market` for each planned market. `resolve_markets.py --yes`
   needs `--market`, and skips (and under `--yes` refuses) any market whose
   `oracle()` is not the pinned one.
-- The ladder creates only the rows `extend_ladder.py` added in this run (not
-  in the committed table, at most 21), and re-runs `verify_data.py` before
-  pushing what it created.
+- (Removed in §15: the job no longer resolves markets or creates the
+  ladder, and `scripts/extend_ladder.py` is gone.)
 
 ### 14.4 Data validated before it is published (S7)
 
@@ -594,3 +593,30 @@ one change: `oracleV2`, `oracleV2CodeHash` (`cast keccak $(cast code <addr>)`),
 `GridOracle` in `shared/addresses.json`. `shared/oracle-v2.md` (on
 `feat/oracle-v2`) should gain this step when that branch is merged.
 
+## 15. No YES/NO markets: fetch, site refresh, oracle publish (29 Nov 2026)
+
+GRIDFLEX now sells hedges to businesses, and YES/NO markets are settled
+history. The job keeps the price pipeline every contract settles on and
+drops everything market-shaped:
+
+- Steps 7 (resolve) and 8 (ladder) are removed; redeploy and verify are now
+  7 and 8. `scripts/extend_ladder.py` is deleted. `resolve_markets.py` and
+  `create_markets.py` stay as tools a person runs by hand.
+- `settle_due.py` plans the daily reading for its own sake: every
+  `ERCOT_HBNORTH_DA_AVG` day that has ended (Central midnight), has its
+  committed file, has no reading on chain and comes after the latest day
+  already on chain, oldest first, at most 7 a run. Older gaps are never
+  backfilled: they are listed as `unpublishedBefore` for a person. With no
+  daily reading on chain in the 30-day window the job publishes nothing.
+  Daylight-saving changeover days are never published (no file exists).
+- `ladderRunningOut` is gone. A market left open from the YES/NO era is still
+  planned as `resolve` and reported to Telegram for a person; `overdue`,
+  `cancelRisk` and `unverifiedMarkets` stay alerts until those markets age
+  out of the window.
+- The run may change only `data/metrics`, `data/publish-ledger.json` and the
+  site's derived JSON; `shared/addresses.json`, `shared/demo-markets.md` and
+  `data/market-ledger.json` are no longer data paths of the job.
+
+Nothing else in §13-§14 changes: the run is bound to one reviewed main
+commit, the chain steps still need `--chain`, SETTLE_LIVE=yes,
+SETTLE_CHAIN=yes and a verified GridOracleV2 in `shared/pins.json`.

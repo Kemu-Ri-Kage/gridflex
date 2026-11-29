@@ -7,21 +7,31 @@ is pinned to one block, and every answer comes from that block plus the
 committed files - never from what an earlier run did - so it is always safe
 to run again.
 
-It looks at the markets in data/market-ledger.json whose market day falls in
-the last LOOKBACK_DAYS, the GridOracle readings they settle on, and the
-committed metric files, and reports:
+It looks at the committed daily metric files and the GridOracle readings for
+the last LOOKBACK_DAYS, plus any YES/NO markets in data/market-ledger.json
+from that window (settled history since 29 Nov 2026: the job never creates or
+resolves a market, but still reports one that is open), and reports:
 
   fetchNeeded           no metric file yet for today's UTC date, or for a
                         closed, unsettled market day
-  publish               market days whose trading has closed, whose metric
-                        file exists and whose reading is not on chain yet
+  publish               daily-price days that have ended (Central midnight),
+                        whose metric file is committed, whose reading is not
+                        on chain yet and that come after the latest day
+                        already on chain: at most MAX_DAILY_PUBLISH a run,
+                        oldest first; plus any closed market day still
+                        waiting for its reading
+  unpublishedBefore     ended days with a file but no reading, older than
+                        the latest day on chain (or every one, when no daily
+                        reading is on chain in the window): never published
+                        by the job, reported for a person
   publishStart/End      the first and last of those (YYYYMMDD, as publish.py
                         takes them)
   finalize              readings published, not final, dispute window over
   finalizeStart         the earliest of those (YYYYMMDD, for finalize.py)
   secondsToFinalizable  seconds until the next published reading can be
                         finalized: 0 when one already can, null when none waits
-  resolve               markets resolve() would accept now
+  resolve               markets resolve() would accept now (for a person:
+                        the job never resolves)
   overdue               closed more than OVERDUE_HOURS ago and not settled
   cancelRisk            unsettled, no reading on chain, and cancel() opens
                         within CANCEL_RISK_HOURS (or is already open)
@@ -32,7 +42,6 @@ committed metric files, and reports:
   outOfRange            a reading outside RANGE_MIN_CENTS..RANGE_MAX_CENTS;
                         the job holds finalizing for a person
   lastMarketDay         the latest market day in the ledger
-  ladderRunningOut      no market day after tomorrow
   balances, lowGas      OKB of the reporter, and of the settler when
                         shared/addresses.json names one
   oracleVerified        the oracle passed chain_guard.oracle_identity(): it
@@ -97,6 +106,8 @@ ADDRESSES_PATH = ROOT / "shared" / "addresses.json"
 DAILY_METRIC = "ERCOT_HBNORTH_DA_AVG"
 
 LOOKBACK_DAYS = 30
+# Daily readings published per run at most, oldest first (publish.py --limit 7).
+MAX_DAILY_PUBLISH = 7
 OVERDUE_HOURS = 12
 CANCEL_RISK_HOURS = 48
 # A published value outside this band is held before finalizing: once final
@@ -106,7 +117,7 @@ RANGE_MAX_CENTS = 100_000     # $1,000/MWh
 LOW_GAS_WEI = 5 * 10**15      # 0.005 OKB
 
 ALERT_FIELDS = ("overdue", "cancelRisk", "unsettleable", "fileDrift",
-                "outOfRange", "ladderRunningOut", "lowGas", "unverifiedMarkets")
+                "outOfRange", "lowGas", "unverifiedMarkets")
 
 # The tracked inputs this script reads; a run refuses when any is dirty.
 INPUT_PATHS = ("data/metrics", "data/market-ledger.json", "shared/addresses.json")
@@ -145,6 +156,12 @@ def day_of(key: int) -> date:
     return datetime.strptime(str(key), "%Y%m%d").date()
 
 
+def day_end_utc(day: date) -> int:
+    """The UTC instant a Central market day ends (its next local midnight)."""
+    nxt = day + timedelta(days=1)
+    return int(datetime(nxt.year, nxt.month, nxt.day, tzinfo=CENTRAL).timestamp())
+
+
 def is_dst_changeover(day: date) -> bool:
     """A Central market day that is 23 or 25 hours long. Its hourly data fails
     the completeness check, so no metric file is ever written for it."""
@@ -173,7 +190,20 @@ def plan(markets: list[Market], readings: dict[tuple[str, int], Reading],
                      and (DAILY_METRIC, day_key(today)) not in files)
     missing_closed = [m for m in settleable if key(m) not in files]
 
-    publish = sorted({key(m) for m in settleable if key(m) not in readings and key(m) in files})
+    market_days = {key(m) for m in settleable if key(m) not in readings and key(m) in files}
+    # The daily reading is published for its own sake, market or not, once the
+    # day is over: every day after the latest one on chain, never a backfill.
+    on_chain = [k[1] for k in readings if k[0] == DAILY_METRIC]
+    latest = max(on_chain) if on_chain else None
+    ended = sorted(k for k in files
+                   if k[0] == DAILY_METRIC and k not in readings
+                   and not is_dst_changeover(day_of(k[1]))
+                   and now >= day_end_utc(day_of(k[1])))
+    # With no daily reading on chain in the window there is no safe starting
+    # point: nothing is published and every ended day is left for a person.
+    daily = [k for k in ended if latest is not None and k[1] > latest][:MAX_DAILY_PUBLISH]
+    unpublished_before = [k for k in ended if latest is None or k[1] < latest]
+    publish = sorted(market_days | set(daily))
 
     waiting = {k: r for k, r in readings.items() if r.published_at and not r.final}
     finalize = sorted(k for k, r in waiting.items() if now >= r.published_at + oracle_window)
@@ -198,7 +228,6 @@ def plan(markets: list[Market], readings: dict[tuple[str, int], Reading],
                     for k, r in sorted(readings.items())
                     if not RANGE_MIN_CENTS <= r.value <= RANGE_MAX_CENTS]
 
-    ladder_short = last_market_day is None or last_market_day < day_key(today + timedelta(days=2))
     balances = balances or {}
     low_gas = sorted(label for label, wei in balances.items() if wei < LOW_GAS_WEI)
 
@@ -217,6 +246,7 @@ def plan(markets: list[Market], readings: dict[tuple[str, int], Reading],
         "publish": [{"metricId": k[0], "dayKey": k[1]} for k in publish],
         "publishStart": daykeys(publish)[0] if publish else None,
         "publishEnd": daykeys(publish)[-1] if publish else None,
+        "unpublishedBefore": [{"metricId": k[0], "dayKey": k[1]} for k in unpublished_before],
         "finalize": [{"metricId": k[0], "dayKey": k[1]} for k in finalize],
         "finalizeStart": daykeys(finalize)[0] if finalize else None,
         "secondsToFinalizable": seconds,
@@ -227,7 +257,6 @@ def plan(markets: list[Market], readings: dict[tuple[str, int], Reading],
         "fileDrift": drift,
         "outOfRange": out_of_range,
         "lastMarketDay": last_market_day,
-        "ladderRunningOut": ladder_short,
         "balances": {label: str(wei) for label, wei in balances.items()},
         "lowGas": low_gas,
         "unverifiedMarkets": list(unverified or []),
@@ -438,9 +467,10 @@ def render(result: dict[str, Any]) -> str:
         f"GRIDFLEX settle plan at chain time {when}",
         f"  fetch needed:      {field_text(result['fetchNeeded'])}",
         f"  to publish:        {days(result['publish'])}",
+        f"  not backfilled:    {days(result['unpublishedBefore'])}",
         f"  to finalize now:   {days(result['finalize'])}",
         f"  next finalizable:  {result['secondsToFinalizable'] if result['secondsToFinalizable'] is not None else '-'} s",
-        f"  to resolve:        {len(result['resolve'])} market(s)",
+        f"  to resolve:        {len(result['resolve'])} market(s), by hand",
         f"  last market day:   {result['lastMarketDay'] or 'none'}",
         "  oracle:            " + ("the pinned GridOracleV2, identity verified" if result.get("oracleVerified")
                                   else "not a verified GridOracleV2: the job sends it nothing"),
@@ -457,7 +487,6 @@ def render(result: dict[str, Any]) -> str:
             "unsettleable": f"daylight-saving changeover day(s) can't settle: {days(result['unsettleable'])}",
             "fileDrift": f"committed file differs from the chain: {days(result['fileDrift'])}",
             "outOfRange": f"reading outside -$50..$1,000/MWh, finalizing held: {days(result['outOfRange'])}",
-            "ladderRunningOut": f"no market day after tomorrow (last: {result['lastMarketDay'] or 'none'})",
             "lowGas": f"below 0.005 OKB: {', '.join(result['lowGas'])}",
             "unverifiedMarkets": f"{len(result['unverifiedMarkets'])} ledger market(s) left out, not verified: "
                                  + "; ".join(f"{m['market']} ({m['reason']})" for m in result["unverifiedMarkets"]),

@@ -121,6 +121,19 @@ const VECTORS: Array<[number, number]> = [
 const netlist = buildComparator();
 const nlHex = toHex(netlist.bytes);
 
+/** The key from TAPEOUT_PRIVATE_KEY: spaces and quotes dropped, 0x added when
+ *  missing (wallet exports often leave it off). Never printed. */
+function walletKey(): Hex {
+  const raw = (process.env.TAPEOUT_PRIVATE_KEY ?? '').trim().replace(/^['"]|['"]$/g, '');
+  if (!raw) throw new Error('set TAPEOUT_PRIVATE_KEY in your terminal first');
+  const key = raw.startsWith('0x') || raw.startsWith('0X') ? `0x${raw.slice(2)}` : `0x${raw}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(key))
+    throw new Error(
+      `TAPEOUT_PRIVATE_KEY is not a private key: expected 64 hex characters (with or without 0x), got ${key.length - 2} characters${/[^0-9a-fA-Fx]/.test(raw) ? ' including non-hex ones' : ''}. A 12- or 24-word recovery phrase is not a private key.`,
+    );
+  return key as Hex;
+}
+
 async function main() {
   const [deployFee, cpuCount] = await Promise.all([
     chain.readContract({
@@ -178,9 +191,7 @@ async function main() {
     ? mnemonicToAccount(
         'test test test test test test test test test test test junk',
       )
-    : privateKeyToAccount(process.env.TAPEOUT_PRIVATE_KEY as Hex);
-  if (!rehearsal && !process.env.TAPEOUT_PRIVATE_KEY)
-    throw new Error('set TAPEOUT_PRIVATE_KEY in your terminal first');
+    : privateKeyToAccount(walletKey());
   const wallet = createWalletClient({
     account,
     chain: xlayer,

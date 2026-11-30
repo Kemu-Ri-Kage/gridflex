@@ -16,8 +16,13 @@
  * fee read on 9 Nov 2026; the wallet must already hold it) and a little OKB
  * for the transistors, the tape-out fee and gas.
  *
- * Run from web/:  node tapeout/deploy.ts [--live] [--rpc <url>]
+ * Run from web/:  node tapeout/deploy.ts [--live] [--rpc <url>] [--processor <circuits address>]
  * The rehearsal on a local fork of X Layer: see tapeout/README.md.
+ *
+ * --processor reuses an existing TapeOut processor instead of creating one
+ * (allowed by the hackathon rules): no BEM deploy fee and no createCPU, only
+ * the processor's transistor mint (in OKB) and the tape-out fee, about
+ * 0.003 OKB in all. A processor that charges its fees in BEM is refused.
  */
 import { writeFileSync } from 'node:fs';
 
@@ -54,6 +59,13 @@ const rpc = args.includes('--rpc')
   ? args[args.indexOf('--rpc') + 1]
   : 'https://rpc.xlayer.tech';
 const rehearsal = args.includes('--rehearsal'); // a local fork: signs with anvil's public test account
+const reuse = args.includes('--processor')
+  ? (args[args.indexOf('--processor') + 1] as Address)
+  : null;
+if (reuse && !/^0x[0-9a-fA-F]{40}$/.test(reuse))
+  throw new Error(`--processor takes a circuits contract address, got ${reuse}`);
+const TRANSFER_TOPIC =
+  '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
 const xlayer = defineChain({
   id: 196,
@@ -136,6 +148,24 @@ async function main() {
     `circuit: ${netlist.gates} NAND gates, ${netlist.transistors} transistors to mint, 32 inputs, 2 outputs, ${netlist.bytes.length} bytes`,
   );
 
+  if (reuse) {
+    const transistors = await chain.readContract({
+      address: reuse,
+      abi: circuitsAbi,
+      functionName: 'transistors',
+    });
+    const [mintPrice, protocolFee, tapeoutFee] = await Promise.all([
+      chain.readContract({ address: transistors, abi: transistorsAbi, functionName: 'mintPrice' }),
+      chain.readContract({ address: transistors, abi: transistorsAbi, functionName: 'protocolFee' }),
+      chain.readContract({ address: reuse, abi: circuitsAbi, functionName: 'TAPEOUT_FEE' }),
+    ]);
+    if (protocolFee < 10n ** 12n)
+      throw new Error(`processor ${reuse} charges its protocol fee in BEM; pick one that charges in OKB`);
+    const cost = BigInt(netlist.transistors) * mintPrice + protocolFee + tapeoutFee;
+    console.log(
+      `reusing processor ${reuse} (transistors ${transistors}): mint ${formatEther(BigInt(netlist.transistors) * mintPrice + protocolFee)} OKB + tape-out ${formatEther(tapeoutFee)} OKB = ${formatEther(cost)} OKB before gas, no BEM`,
+    );
+  }
   if (!live) {
     console.log(
       'dry run: nothing sent. --live sends with TAPEOUT_PRIVATE_KEY.',
@@ -156,7 +186,14 @@ async function main() {
     chain: xlayer,
     transport: http(rpc),
   });
-  if (rehearsal) {
+  if (rehearsal && reuse) {
+    // anvil's public test address has code on X Layer mainnet; a real wallet has none, so clear it on the fork
+    await createTestClient({ chain: xlayer, mode: 'anvil', transport: http(rpc) }).setCode({
+      address: account.address,
+      bytecode: '0x',
+    });
+  }
+  if (rehearsal && !reuse) {
     // a local fork only: give the test account the BEM fee from a mainnet holder
     const fork = createTestClient({
       chain: xlayer,
@@ -182,12 +219,14 @@ async function main() {
     });
     await fork.stopImpersonatingAccount({ address: REHEARSAL_BEM_SOURCE });
   }
-  const bem = await chain.readContract({
-    address: BEM,
-    abi: erc20,
-    functionName: 'balanceOf',
-    args: [account.address],
-  });
+  const bem = reuse
+    ? deployFee
+    : await chain.readContract({
+        address: BEM,
+        abi: erc20,
+        functionName: 'balanceOf',
+        args: [account.address],
+      });
   if (bem < deployFee)
     throw new Error(
       `the wallet holds ${Number(bem) / 1e8} BEM; the deploy fee is ${Number(deployFee) / 1e8} BEM`,
@@ -202,6 +241,9 @@ async function main() {
   };
 
   // 1. the GRIDFLEX processor: approve exactly the BEM fee, then create it
+  //    (skipped with --processor: the circuit goes on an existing processor)
+  let circuits: Address | null = reuse;
+  if (!reuse) {
   await wait(
     await wallet.writeContract({
       address: BEM,
@@ -233,7 +275,6 @@ async function main() {
   ].filter(
     (a) => a !== BEM.toLowerCase() && a !== FACTORY.toLowerCase(),
   ) as Address[];
-  let circuits: Address | null = null;
   for (const candidate of fresh) {
     const fee = await chain
       .readContract({
@@ -243,6 +284,7 @@ async function main() {
       })
       .catch(() => null);
     if (fee !== null) circuits = candidate;
+  }
   }
   if (!circuits) throw new Error('could not find the new circuits contract');
   const transistors = await chain.readContract({
@@ -286,6 +328,8 @@ async function main() {
     })
     .then(() => true)
     .catch(() => false);
+  if (!paysInOkb && reuse)
+    throw new Error('this processor will not mint for OKB (sold out, or fees in BEM); pick another');
   if (!paysInOkb) {
     await wait(
       await wallet.writeContract({
@@ -309,7 +353,7 @@ async function main() {
   );
 
   // 3. tape out
-  await wait(
+  const taped = await wait(
     await wallet.writeContract({
       address: circuits,
       abi: circuitsAbi,
@@ -320,8 +364,15 @@ async function main() {
     'tapeout',
   );
 
-  // 4. find it and check it
-  let id = 0n;
+  // 4. find it and check it: the circuit NFT minted in the tape-out
+  //    transaction names its id; a fresh processor is also searched by netlist
+  const minted = taped.logs.filter(
+    (l) =>
+      l.address.toLowerCase() === circuits!.toLowerCase() &&
+      l.topics[0] === TRANSFER_TOPIC &&
+      l.topics.length === 4,
+  );
+  let id = minted.length ? BigInt(minted.at(-1)!.topics[3]!) : 0n;
   for (let i = 1n; i <= 50n && id === 0n; i++) {
     const stored = await chain
       .readContract({
@@ -356,7 +407,7 @@ async function main() {
   if (!rehearsal) {
     writeFileSync(
       new URL('./deployed.json', import.meta.url),
-      `${JSON.stringify({ chainId: 196, factory: FACTORY, transistors, circuits, circuitId: id.toString(), netlist: nlHex }, null, 2)}\n`,
+      `${JSON.stringify({ chainId: 196, factory: FACTORY, transistors, circuits, circuitId: id.toString(), reusedProcessor: Boolean(reuse), netlist: nlHex }, null, 2)}\n`,
     );
     console.log('saved tapeout/deployed.json');
   }

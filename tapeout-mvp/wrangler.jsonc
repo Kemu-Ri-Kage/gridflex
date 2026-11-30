@@ -1,0 +1,7 @@
+// The TapeOut hackathon page only: static files, its own Worker name and
+// URL, nothing shared with the GRIDFLEX product (gridflex-web).
+{
+  "name": "gridflex-tapeout",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./public" }
+}

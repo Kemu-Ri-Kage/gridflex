@@ -18,8 +18,8 @@ resolves a market, but still reports one that is open), and reports:
                         whose metric file is committed, whose reading is not
                         on chain yet and that come after the latest day
                         already on chain: at most MAX_DAILY_PUBLISH a run,
-                        oldest first; plus any closed market day still
-                        waiting for its reading
+                        oldest first. An open YES/NO market never adds a
+                        day: one the daily rule skips is left for a person
   unpublishedBefore     ended days with a file but no reading, older than
                         the latest day on chain (or every one, when no daily
                         reading is on chain in the window): never published
@@ -190,9 +190,11 @@ def plan(markets: list[Market], readings: dict[tuple[str, int], Reading],
                      and (DAILY_METRIC, day_key(today)) not in files)
     missing_closed = [m for m in settleable if key(m) not in files]
 
-    market_days = {key(m) for m in settleable if key(m) not in readings and key(m) in files}
     # The daily reading is published for its own sake, market or not, once the
     # day is over: every day after the latest one on chain, never a backfill.
+    # An open YES/NO market never adds a day to this (spec section 15): its
+    # day is published only when the daily rule picks it, otherwise it shows
+    # in unpublishedBefore and the market alerts, for a person.
     on_chain = [k[1] for k in readings if k[0] == DAILY_METRIC]
     latest = max(on_chain) if on_chain else None
     ended = sorted(k for k in files
@@ -203,7 +205,7 @@ def plan(markets: list[Market], readings: dict[tuple[str, int], Reading],
     # point: nothing is published and every ended day is left for a person.
     daily = [k for k in ended if latest is not None and k[1] > latest][:MAX_DAILY_PUBLISH]
     unpublished_before = [k for k in ended if latest is None or k[1] < latest]
-    publish = sorted(market_days | set(daily))
+    publish = daily
 
     waiting = {k: r for k, r in readings.items() if r.published_at and not r.final}
     finalize = sorted(k for k, r in waiting.items() if now >= r.published_at + oracle_window)

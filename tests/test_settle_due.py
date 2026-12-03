@@ -41,10 +41,12 @@ def run(markets=(), readings=None, files=None, now=NOW, last=20261020, balances=
 
 
 class TestNextSteps(unittest.TestCase):
-    def test_a_closed_market_with_a_file_and_no_reading_is_published(self):
+    def test_a_closed_market_alone_never_makes_the_job_publish(self):
+        # Spec section 15: only the daily rule publishes. 15 Oct hasn't ended
+        # and nothing is on chain, so the market is left for a person.
         result = run([market()])
-        self.assertEqual(result["publish"], [{"metricId": HB, "dayKey": 20261015}])
-        self.assertEqual((result["publishStart"], result["publishEnd"]), (20261015, 20261015))
+        self.assertEqual(result["publish"], [])
+        self.assertIsNone(result["publishStart"])
         self.assertFalse(result["fetchNeeded"])
 
     def test_an_open_market_is_not_published(self):
@@ -183,6 +185,49 @@ class TestDailyPublishWithoutMarkets(unittest.TestCase):
         now = int(datetime(2026, 11, 3, 7, 0, tzinfo=timezone.utc).timestamp())
         result = daily(now=now, on_chain=(20261031,), days=[20261101, 20261102])
         self.assertEqual(published(result), [20261102])
+
+
+def open_market(day):
+    """A YES/NO market left open: trading closed at 12:30 Texas the day before."""
+    d = sd.day_of(day)
+    close = int(datetime(d.year, d.month, d.day, 18, 30, tzinfo=timezone.utc).timestamp()) - 86400
+    return market(day=day, close=close, address=f"0x{day}")
+
+
+def with_markets(markets, now=NOV30, on_chain=(20261126,), days=range(20261127, 20261130)):
+    files = {(HB, d): file() for d in days}
+    files.update({(HB, d): file() for d in on_chain})
+    files.update({(HB, m.day_key): file() for m in markets})
+    readings = {(HB, d): reading(published_at=now - 3 * 86400, final=True) for d in on_chain}
+    return sd.plan(list(markets), readings, files, now, WINDOW, max(m.day_key for m in markets))
+
+
+class TestAnOpenMarketNeverWidensPublishing(unittest.TestCase):
+    """Spec section 15: an open YES/NO market is reported for a person. It
+    never makes the job publish a day the daily rule would not."""
+
+    def test_an_older_day_with_an_open_market_is_reported_not_backfilled(self):
+        result = with_markets([open_market(20261115)])
+        self.assertEqual(published(result), [20261127, 20261128, 20261129])
+        self.assertEqual(result["publishStart"], 20261127)
+        self.assertIn(20261115, [d["dayKey"] for d in result["unpublishedBefore"]])
+        self.assertIn("overdue", result["alerts"])
+
+    def test_an_open_market_does_not_publish_a_day_still_running(self):
+        # 29 Nov 20:00 UTC: trading on the 30 Nov market closed, 30 Nov hasn't begun.
+        now = int(datetime(2026, 11, 29, 20, 0, tzinfo=timezone.utc).timestamp())
+        result = with_markets([open_market(20261130)], now=now, days=[20261127, 20261128])
+        self.assertEqual(published(result), [20261127, 20261128])
+
+    def test_an_open_market_publishes_nothing_when_nothing_is_on_chain(self):
+        result = with_markets([open_market(20261128)], on_chain=(), days=[20261127])
+        self.assertEqual(result["publish"], [])
+        self.assertIsNone(result["publishStart"])
+
+    def test_open_markets_never_take_a_daily_slot(self):
+        olds = [open_market(d) for d in (20261112, 20261113, 20261114)]
+        result = with_markets(olds, on_chain=(20261115,), days=range(20261116, 20261130))
+        self.assertEqual(published(result), list(range(20261116, 20261123)))
 
 
 class TestOutput(unittest.TestCase):
